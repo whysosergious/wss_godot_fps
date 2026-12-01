@@ -1,0 +1,18 @@
+[gd_resource type="ShaderMaterial" format=3 uid="uid://c0oetqs6bpeqy"]
+
+[ext_resource type="Shader" path="res://assets/kit/kit_surface.gdshader" id="0"]
+[ext_resource type="Texture2D" path="res://assets/kit/tex/floor.png" id="1"]
+[ext_resource type="Texture2D" path="res://assets/kit/tex/floor_n.png" id="2"]
+[ext_resource type="Texture2D" path="res://assets/kit/tex/floor_r.png" id="3"]
+[ext_resource type="Texture2D" path="res://assets/kit/tex/concrete.png" id="4"]
+[ext_resource type="Texture2D" path="res://assets/kit/tex/concrete_n.png" id="5"]
+
+[resource]
+shader = ExtResource("0")
+shader_parameter/top_albedo = ExtResource("1")
+shader_parameter/top_normal = ExtResource("2")
+shader_parameter/top_rough = ExtResource("3")
+shader_parameter/side_albedo = ExtResource("4")
+shader_parameter/side_normal = ExtResource("5")
+shader_parameter/top_tint = Color(0.8, 0.8, 0.82, 1)
+shader_parameter/side_tint = Color(0.55, 0.55, 0.58, 1)

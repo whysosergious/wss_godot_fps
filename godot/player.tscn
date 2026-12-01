@@ -1,0 +1,71 @@
+[gd_scene format=3]
+
+[ext_resource type="Shader" path="res://assets/post/post.gdshader" id="post_shader"]
+
+[ext_resource type="PackedScene" path="res://assets/viewmodel/revolver.glb" id="1_revolver"]
+[ext_resource type="PackedScene" path="res://assets/viewmodel/hand_r.glb" id="2_hand_r"]
+[ext_resource type="PackedScene" path="res://assets/viewmodel/hand_l.glb" id="3_hand_l"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_7dm0k"]
+size = Vector3(0.6, 1.8, 0.6)
+
+[sub_resource type="ShaderMaterial" id="PostMat"]
+shader = ExtResource("post_shader")
+
+[node name="Player" type="Player"]
+
+
+[node name="ReachRay" type="RayCast3D" parent="." unique_id=696517440]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, -0.25, 1.45, 0)
+target_position = Vector3(0, -0.7, 0)
+
+[node name="ClimbRay" type="RayCast3D" parent="." unique_id=1475894307]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.1, -0.6)
+target_position = Vector3(0, -1.5, 0)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1309413514]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("BoxShape3D_7dm0k")
+
+[node name="Head" type="Node3D" parent="." unique_id=1825325563]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.68, 0)
+
+[node name="Camera" type="Camera3D" parent="Head" unique_id=1857015789]
+
+[node name="Hands" type="Node3D" parent="Head" unique_id=1448242996]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.16156793, -0.03291917, -0.46016693)
+
+[node name="RightHand" type="Node3D" parent="Head/Hands" unique_id=1176791873]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.005, 0.006, 0)
+
+[node name="Gun" type="Gun" parent="Head/Hands/RightHand" unique_id=1550306747]
+
+[node name="Revolver" parent="Head/Hands/RightHand/Gun" instance=ExtResource("1_revolver")]
+
+[node name="Glove" parent="Head/Hands/RightHand/Gun" instance=ExtResource("2_hand_r")]
+
+[node name="LeftHandBase" type="Node3D" parent="Head"]
+position = Vector3(-0.16, -0.2, -0.28)
+rotation = Vector3(-0.9, 0.25, 0.35)
+
+[node name="LeftHand" parent="Head" instance=ExtResource("3_hand_l")]
+position = Vector3(-0.16, -0.2, -0.28)
+
+[node name="CrosshairLayer" type="CanvasLayer" parent="." unique_id=2144846380]
+layer = 2
+
+[node name="CrosshairDot" type="ColorRect" parent="CrosshairLayer" unique_id=312622786]
+offset_right = 4.0
+offset_bottom = 4.0
+color = Color(1, 0, 0, 1)
+
+[node name="PostLayer" type="CanvasLayer" parent="."]
+
+[node name="Post" type="ColorRect" parent="PostLayer"]
+material = SubResource("PostMat")
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2

@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://dka5wcoof2pcw"
-path="res://.godot/imported/makarov.glb-755432aefd7f89d2be0ec1b518ac09bb.scn"
+uid="uid://b0wit2tesrvrv"
+path="res://.godot/imported/hand_r.glb-0911d03f86500ce8fbd739c0b905febb.scn"
 
 [deps]
 
-source_file="res://assets/guns/makarov.glb"
-dest_files=["res://.godot/imported/makarov.glb-755432aefd7f89d2be0ec1b518ac09bb.scn"]
+source_file="res://assets/viewmodel/hand_r.glb"
+dest_files=["res://.godot/imported/hand_r.glb-0911d03f86500ce8fbd739c0b905febb.scn"]
 
 [params]
 

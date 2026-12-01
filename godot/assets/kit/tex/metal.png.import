@@ -2,24 +2,20 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://bbh5llct2vcun"
-path.s3tc="res://.godot/imported/makarov_Makarov_Base_Color.png-ba9c7fd2c6dcb866eeaae07ff9192836.s3tc.ctex"
+uid="uid://3lnr5fl6fxig"
+path="res://.godot/imported/metal.png-91d9c65775cc3c0018b1894a20d33bea.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
-"vram_texture": true
-}
-generator_parameters={
-"md5": "72d640138ddb782d747a584b0c81e1aa"
+"vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/guns/makarov_Makarov_Base_Color.png"
-dest_files=["res://.godot/imported/makarov_Makarov_Base_Color.png-ba9c7fd2c6dcb866eeaae07ff9192836.s3tc.ctex"]
+source_file="res://assets/kit/tex/metal.png"
+dest_files=["res://.godot/imported/metal.png-91d9c65775cc3c0018b1894a20d33bea.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=0
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0

@@ -2,21 +2,20 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dqprkpwfv4oyt"
-path.s3tc="res://.godot/imported/LivingRoom_6ad705156995055f9f0b67f478372c24.jpg-a954bebc29f9e7ca967979d6d05719f8.s3tc.ctex"
+uid="uid://b3n0lcvw0cj10"
+path="res://.godot/imported/floor.png-15be87930dccf12d9101cb4a24a50e5b.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
-"vram_texture": true
+"vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/env/LivingRoom_6ad705156995055f9f0b67f478372c24.jpg"
-dest_files=["res://.godot/imported/LivingRoom_6ad705156995055f9f0b67f478372c24.jpg-a954bebc29f9e7ca967979d6d05719f8.s3tc.ctex"]
+source_file="res://assets/kit/tex/floor.png"
+dest_files=["res://.godot/imported/floor.png-15be87930dccf12d9101cb4a24a50e5b.ctex"]
 
 [params]
 
-compress/mode=2
+compress/mode=0
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0

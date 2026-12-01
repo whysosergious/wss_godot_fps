@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://b8fy3gb1p0ndk"
-path="res://.godot/imported/LivingRoom.glb-a2b92135050c733d9e61460aa1f73c17.scn"
+uid="uid://qq8exl1ax71s"
+path="res://.godot/imported/revolver.glb-a0263bc7175edc781bca2c375393768e.scn"
 
 [deps]
 
-source_file="res://assets/env/LivingRoom.glb"
-dest_files=["res://.godot/imported/LivingRoom.glb-a2b92135050c733d9e61460aa1f73c17.scn"]
+source_file="res://assets/viewmodel/revolver.glb"
+dest_files=["res://.godot/imported/revolver.glb-a0263bc7175edc781bca2c375393768e.scn"]
 
 [params]
 
