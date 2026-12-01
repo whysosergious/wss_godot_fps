@@ -15,6 +15,10 @@ run/main_scene="res://levels/test_room.tscn"
 config/features=PackedStringArray("4.6", "Forward Plus")
 config/icon="res://icon.svg"
 
+[autoload]
+
+DevTools="*res://dev/dev_tools.tscn"
+
 [display]
 
 window/size/initial_position_type=4
@@ -109,9 +113,7 @@ common/physics_interpolation=true
 
 [rendering]
 
+rendering_device/driver.windows="d3d12"
 scaling_3d/scale=0.5
-
 environment/volumetric_fog/volume_size=48
 environment/volumetric_fog/volume_depth=48
-
-rendering_device/driver.windows="d3d12"

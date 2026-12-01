@@ -92,6 +92,10 @@ pub struct Dust {
     /// Multiplier on particle counts. 1 = overly dramatic; lower it if the frame rate suffers.
     #[export]
     drama: f32,
+    /// The big soft "fog" puffs in impact clouds. Off: the cloud is built from many
+    /// small particles instead (far less overdraw when you walk through it).
+    #[export]
+    fog_puffs: bool,
     /// Most dust clouds allowed within `region_radius` of each other; older ones fade.
     #[export]
     max_clouds_per_region: i32,
@@ -133,6 +137,7 @@ impl INode3D for Dust {
             haze_half_life: 120.0,
             dust_color: Color::from_rgb(0.62, 0.6, 0.56),
             drama: 1.0,
+            fog_puffs: false,
             max_clouds_per_region: 10,
             region_radius: 4.0,
             max_clouds: 40,
@@ -157,6 +162,7 @@ impl INode3D for Dust {
 
     fn ready(&mut self) {
         self.base_mut().add_to_group(GROUP);
+        crate::dev::register(&mut self.to_gd().upcast(), None, &[]);
 
         // Global haze rides on the level's volumetric fog.
         if let Some(tree) = self.base().get_tree() {
@@ -343,7 +349,7 @@ impl Dust {
             self.burst(
                 &Burst {
                     mesh,
-                    amount: self.count(170.0),
+                    amount: self.count(if self.fog_puffs { 170.0 } else { 240.0 }),
                     life: 5.0,
                     spread: 60.0,
                     speed: (8.0, 26.0),
@@ -362,7 +368,75 @@ impl Dust {
                 n,
             );
         }
-        if let Some(mesh) = self.puff_mesh.clone() {
+        if let (false, Some(mesh)) = (self.fog_puffs, self.puff_mesh.clone()) {
+            // the blast as fine grit: lots of small puffs punched out, stopping dead
+            self.burst(
+                &Burst {
+                    mesh: mesh.clone(),
+                    amount: self.count(320.0),
+                    life: hang,
+                    spread: 72.0,
+                    speed: (3.0, 19.0),
+                    damping: (75.0, 135.0),
+                    gravity: 0.0,
+                    scale: (0.035, 0.13),
+                    spin: 3.0,
+                    grow: Some((0.8, 0.07, 1.8)),
+                    ramp: hang_ramp(dust, dust, 0.42, hang),
+                    drift_out: 0.16,
+                    drift_down: 0.06,
+                    swell: 0.03,
+                },
+                pos + n * 0.04,
+                n,
+            );
+            // a looser layer of slightly bigger puffs gives the cloud its body
+            self.burst(
+                &Burst {
+                    mesh: mesh.clone(),
+                    amount: self.count(110.0),
+                    life: hang * 1.2,
+                    spread: 55.0,
+                    speed: (1.0, 8.0),
+                    damping: (35.0, 60.0),
+                    gravity: 0.0,
+                    scale: (0.12, 0.3),
+                    spin: 2.0,
+                    grow: Some((0.75, 0.1, 2.0)),
+                    ramp: hang_ramp(dust, dust, 0.16, hang * 1.2),
+                    drift_out: 0.1,
+                    drift_down: 0.03,
+                    swell: 0.035,
+                },
+                pos + n * 0.1,
+                n,
+            );
+        }
+        if let Some(mesh) = self.speck_mesh.clone() {
+            // chips: heavier bits that arc out and fall to the floor
+            let chip = Color::from_rgb(dust.r * 0.55, dust.g * 0.55, dust.b * 0.55);
+            self.burst(
+                &Burst {
+                    mesh,
+                    amount: self.count(40.0),
+                    life: 1.5,
+                    spread: 70.0,
+                    speed: (2.5, 8.0),
+                    damping: (1.5, 4.0),
+                    gravity: -9.8,
+                    scale: (1.4, 3.2),
+                    spin: 0.0,
+                    grow: None,
+                    ramp: hang_ramp(chip, chip, 1.0, 1.5),
+                    drift_out: 0.0,
+                    drift_down: 0.0,
+                    swell: 0.0,
+                },
+                pos + n * 0.03,
+                n,
+            );
+        }
+        if let (true, Some(mesh)) = (self.fog_puffs, self.puff_mesh.clone()) {
             // the blast: punches straight out, stops dead, swells and hangs
             self.burst(
                 &Burst {
@@ -429,7 +503,10 @@ impl Dust {
         p.set_param_max(cpu_particles_3d::Parameter::INITIAL_LINEAR_VELOCITY, b.speed.1);
         p.set_param_min(cpu_particles_3d::Parameter::DAMPING, b.damping.0);
         p.set_param_max(cpu_particles_3d::Parameter::DAMPING, b.damping.1);
-        p.set_gravity(Vector3::new(0.0, b.gravity, 0.0));
+        let d = dir.normalized();
+        let basis = Basis::looking_at(d, safe_up(d), false);
+        // particles live in the emitter's (rotated) space: express "down" in it
+        p.set_gravity(basis.transposed() * Vector3::new(0.0, b.gravity, 0.0));
         p.set_param_min(cpu_particles_3d::Parameter::SCALE, b.scale.0);
         p.set_param_max(cpu_particles_3d::Parameter::SCALE, b.scale.1);
         p.set_param_min(cpu_particles_3d::Parameter::ANGLE, 0.0);
@@ -450,8 +527,7 @@ impl Dust {
         p.set_visibility_aabb(Aabb::new(Vector3::splat(-8.0), Vector3::splat(16.0)));
         p.set_cast_shadows_setting(ShadowCastingSetting::OFF);
         self.base_mut().add_child(&p);
-        let d = dir.normalized();
-        p.set_global_transform(Transform3D::new(Basis::looking_at(d, safe_up(d), false), pos));
+        p.set_global_transform(Transform3D::new(basis, pos));
         // start only once it's placed, or the burst is emitted at the origin
         p.restart();
         p.set_emitting(true);

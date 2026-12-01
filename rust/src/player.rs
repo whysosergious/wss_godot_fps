@@ -1,13 +1,14 @@
 use godot::classes::{
     input::MouseMode, BoxShape3D, Camera3D, CharacterBody3D, CollisionShape3D, ColorRect,
     ICharacterBody3D, Input, InputEvent, InputEventMouseMotion, Node3D,
-    PhysicsRayQueryParameters3D, RayCast3D, Engine, AudioServer, ShaderMaterial,
+    PhysicsRayQueryParameters3D, RayCast3D, Engine, AudioServer, ShaderMaterial, PhysicsServer3D, RigidBody3D,
 };
 use godot::obj::WithBaseField;
 use godot::prelude::*;
 
 use crate::fx::Dust;
 use crate::gun::Gun;
+use crate::traverse::{self, Kind as TraverseKind, Pose, Traverse};
 use crate::helpers::{damp, damp_v3, f32_lerp, smoothstep, spring_step, vec3_lerp};
 
 /// First-person controller with Bodycam-style free aim:
@@ -144,6 +145,21 @@ struct Player {
     /// Camera shake per shot (0..1 trauma; shake grows with its square).
     #[export]
     shake_per_shot: f32,
+
+    // ── doors & loose props ──
+    /// How hard walking shoves a door / prop (kg of "push"; higher = it gives way faster).
+    #[export]
+    door_push_mass: f32,
+    /// Horizontal speed (m/s) at which you slam through instead of pushing.
+    #[export]
+    door_slam_speed: f32,
+    #[export]
+    door_slam_mass: f32,
+    /// Fraction of your speed you keep when slamming through.
+    #[export]
+    door_slam_keep: f32,
+    #[export]
+    door_slam_shake: f32,
     #[export]
     shake_max_degrees: f32,
     /// FOV kick per shot (degrees).
@@ -157,8 +173,17 @@ struct Player {
     hands_kick_back: f32,
     #[export]
     hands_kick_degrees: f32,
+    /// Recoil the arms are actively fighting off (fast) and the residual they ease out of (slow).
     hands_kick: f32,
-    hands_kick_vel: f32,
+    hands_kick_slow: f32,
+    /// Reaction time: the arms absorb the hit for a moment before they push back.
+    hands_kick_hold: f32,
+    /// Which way this shot twisted the gun (-1..1); the wrists correct it with the rest.
+    hands_kick_side: f32,
+    /// Small held-and-snapped muscle corrections while recovering (not a wobble).
+    hands_twitch: Vector3,
+    hands_twitch_target: Vector3,
+    hands_twitch_clock: f32,
     /// Kick still to be fed in: the snap is spread over a frame or two, not a teleport.
     hands_kick_pending: f32,
     hands_rest: Option<Vector3>,
@@ -194,16 +219,23 @@ struct Player {
     hands_turn_lag: f32,
     #[export]
     raycast_distance: f32,
+    /// How far ahead (m) a wall must be for the off hand to reach out and touch it.
+    #[export(range = (0.2, 0.8, 0.01))]
+    wall_reach: f32,
+    /// How much the planted hand's wrist tips back toward the shoulder (0 flat .. 1 fingertips only).
+    #[export(range = (0.0, 1.0, 0.01))]
+    wall_wrist_tilt: f32,
     crosshair_world_pos: Vector3,
     crosshair_offset: Vector2,
 
     // ── climb / reach ───────────────────────────────────────────
-    climb_ray_length: f32,
-    is_mantling: bool,
-    mantle_progress: f32,
-    mantle_start_pos: Vector3,
-    mantle_end_pos: Vector3,
-    look_for_ledge: bool,
+    /// Vault / mantle / climb in progress, and what it wants this frame.
+    trav: Option<Traverse>,
+    trav_pose: Pose,
+    trav_exit_speed: f32,
+    /// Seconds left in which a jump press still turns into a vault/climb.
+    ledge_buffer: f32,
+    gun_drop: f32,
     wall_lerp_t: f32,
     /// 0 standing still .. ~1.6 sprinting, on the floor (drives the arm swing).
     walk_amt: f32,
@@ -225,7 +257,6 @@ struct Player {
     player_collision: Option<Gd<CollisionShape3D>>,
     collision_box: Option<Gd<BoxShape3D>>,
     crosshair_node: Option<Gd<ColorRect>>,
-    climb_ray: Option<Gd<RayCast3D>>,
     reach_ray: Option<Gd<RayCast3D>>,
 }
 
@@ -301,13 +332,23 @@ impl ICharacterBody3D for Player {
             swallow_shot: false,
 
             shake_per_shot: 0.85,
+            door_push_mass: 14.0,
+            door_slam_speed: 3.4,
+            door_slam_mass: 65.0,
+            door_slam_keep: 0.85,
+            door_slam_shake: 0.25,
             shake_max_degrees: 3.5,
             fov_punch: 9.0,
             hands_kick_impulse: 0.85,
             hands_kick_back: 0.24,
             hands_kick_degrees: 55.0,
             hands_kick: 0.0,
-            hands_kick_vel: 0.0,
+            hands_kick_slow: 0.0,
+            hands_kick_hold: 0.0,
+            hands_kick_side: 0.0,
+            hands_twitch: Vector3::ZERO,
+            hands_twitch_target: Vector3::ZERO,
+            hands_twitch_clock: 0.0,
             hands_kick_pending: 0.0,
             hands_rest: None,
             momentum_lean: 0.35,
@@ -332,15 +373,16 @@ impl ICharacterBody3D for Player {
             hands_vertical_sway: 0.1,
             hands_turn_lag: 0.0006,
             raycast_distance: 200.0,
+            wall_reach: 0.4,
+            wall_wrist_tilt: 0.45,
             crosshair_world_pos: Vector3::ZERO,
             crosshair_offset: Vector2::ZERO,
 
-            climb_ray_length: 1.5,
-            is_mantling: false,
-            mantle_progress: 0.0,
-            mantle_start_pos: Vector3::ZERO,
-            mantle_end_pos: Vector3::ZERO,
-            look_for_ledge: false,
+            trav: None,
+            trav_pose: Pose::default(),
+            trav_exit_speed: 0.0,
+            ledge_buffer: 0.0,
+            gun_drop: 0.0,
             wall_lerp_t: 0.0,
             walk_amt: 0.0,
             idle_time: 0.0,
@@ -360,13 +402,13 @@ impl ICharacterBody3D for Player {
             player_collision: None,
             collision_box: None,
             crosshair_node: None,
-            climb_ray: None,
             reach_ray: None,
         }
     }
 
     fn ready(&mut self) {
         Input::singleton().set_mouse_mode(MouseMode::CAPTURED);
+        crate::dev::register(&mut self.to_gd().upcast(), None, &[]);
 
         let head = self.base().get_node_as::<Node3D>("Head");
         self.head_base_pos = head.get_position();
@@ -401,7 +443,6 @@ impl ICharacterBody3D for Player {
             self.lh_support = find("Support");
             self.lh_anchor = find("SupportAnchor");
         }
-        self.climb_ray = Some(self.base().get_node_as::<RayCast3D>("ClimbRay"));
         self.reach_ray = Some(self.base().get_node_as::<RayCast3D>("ReachRay"));
 
         // Crouch resizes the box instead of scaling the node (Jolt dislikes scaled shapes).
@@ -537,7 +578,12 @@ impl ICharacterBody3D for Player {
             .set_rotation(Vector3::new(0.0, yaw.to_radians(), 0.0));
 
         // ── movement ──────────────────────────────────────────
-        let velocity = self.update_movement(dt);
+        let velocity = if self.trav.is_some() {
+            Vector3::ZERO
+        } else {
+            self.update_movement(dt)
+        };
+        let velocity = self.update_traverse(dt, velocity);
         self.update_crouch(dt);
         self.update_head(dt, real_dt, velocity);
 
@@ -561,11 +607,24 @@ impl ICharacterBody3D for Player {
 
         // ── climbing / reach ──────────────────────────────────
         self.update_left_hand(dt, real_dt);
-        let mut velocity = velocity;
-        self.update_mantle(dt, &mut velocity);
 
         self.base_mut().set_velocity(velocity);
         self.base_mut().move_and_slide();
+        if self.trav.is_none() {
+            self.push_bodies(velocity);
+        }
+    }
+}
+
+#[godot_api]
+impl Player {
+    /// Debug: "kind t" of the vault/climb in progress, or "" when none.
+    #[func]
+    fn traverse_state(&self) -> GString {
+        match self.trav.as_ref() {
+            Some(t) => format!("{:?} {:.3} h={:.2}", t.kind, t.t, t.height).as_str().into(),
+            None => GString::new(),
+        }
     }
 }
 
@@ -695,6 +754,9 @@ impl Player {
     }
 
     fn fire(&mut self) {
+        if self.gun_drop > 0.3 {
+            return;
+        }
         self.fire_timer = self.fire_cooldown;
 
         let Some((origin, dir)) = self.aim_ray() else {
@@ -726,6 +788,8 @@ impl Player {
         self.roll_vel += self.recoil_roll_kick * godot::global::randf_range(-1.0, 1.0) as f32;
         self.trauma = (self.trauma + self.shake_per_shot).min(1.0);
         self.hands_kick_pending += self.hands_kick_impulse * f32_lerp(1.0, 0.7, self.ads_t);
+        self.hands_kick_hold = 0.045;
+        self.hands_kick_side = godot::global::randf_range(-1.0, 1.0) as f32;
         self.fov_kick += self.fov_punch * ads_damp;
         self.pulse = 1.0;
         self.push_aim_overflow_into_view();
@@ -752,16 +816,27 @@ impl Player {
         let on_floor = self.base().is_on_floor();
         let mut velocity = self.base().get_velocity();
 
+        // Jump toward something climbable → vault / mantle / climb instead.
+        // In the air, a recent press (or holding jump) grabs ledges as you reach them.
+        let jump_pressed = input.is_action_just_pressed("jump");
+        if jump_pressed {
+            self.ledge_buffer = 0.45;
+        } else {
+            self.ledge_buffer = (self.ledge_buffer - dt).max(0.0);
+        }
+        // Any direction works: forward for everything, backwards / sideways only
+        // for low stuff (hop up onto it or over it without looking).
+        let wants_over = input_dir.length() > 0.2
+            && (self.ledge_buffer > 0.0 || (!on_floor && input.is_action_pressed("jump")));
+        if wants_over && self.try_traverse(velocity, direction, on_floor) {
+            return Vector3::ZERO;
+        }
         if on_floor {
-            self.look_for_ledge = false;
-            if input.is_action_just_pressed("jump") {
+            if jump_pressed {
                 velocity.y = self.jump;
             }
         } else {
             velocity.y -= self.gravity * dt;
-        }
-        if input.is_action_just_pressed("jump") {
-            self.look_for_ledge = true;
         }
 
         let sprinting = input.is_action_pressed("sprint")
@@ -882,7 +957,8 @@ impl Player {
         spring_step(&mut self.land_offset, &mut self.land_vel, 0.0, 120.0, 0.5, dt);
 
         let crouch_drop = self.stand_height * (1.0 - self.crouch_scale);
-        let head_pos = self.head_base_pos
+        let head_pos = self.trav_pose.head
+            + self.head_base_pos
             + Vector3::new(0.0, self.land_offset, 0.0)
             + self.bob_offset
             + Vector3::new(
@@ -915,7 +991,10 @@ impl Player {
         } else {
             0.0
         };
-        let (mp, mr) = (self.momentum_pitch, self.momentum_roll);
+        let (mp, mr) = (
+            self.momentum_pitch + self.trav_pose.cam_pitch,
+            self.momentum_roll + self.trav_pose.cam_roll,
+        );
         if let Some(camera) = self.camera.as_mut() {
             camera.set_rotation(Vector3::new(
                 (sx + mp).to_radians(),
@@ -959,19 +1038,41 @@ impl Player {
         let target = vec3_lerp(hip, ads_pos, ads) + turn_lag + swing + breath;
         let look_target = self.crosshair_world_pos;
 
-        // Recoil snap: a loose spring, so the arms slam back and wobble home.
-        // Applied on top of the smoothed rest pose so it isn't smoothed away.
-        // Fast attack (~25 ms to peak), then the spring brings it home at its own pace.
+        // Recoil: the hit drives the arms back fast; after a short reaction time the
+        // muscles push the gun back to where it was, hard at first, then settling,
+        // without ever swinging past it. No spring, no wobble.
         let take = self.hands_kick_pending * (1.0 - (-dt * 90.0).exp());
         self.hands_kick_pending -= take;
-        self.hands_kick += take;
-        if take > 0.0001 {
-            self.hands_kick_vel = self.hands_kick_vel.max(0.0);
+        self.hands_kick += take * 0.8;
+        self.hands_kick_slow += take * 0.2;
+        if self.hands_kick_hold > 0.0 {
+            self.hands_kick_hold -= dt;
+            // bracing: barely gives back while absorbing
+            self.hands_kick *= (-dt * 2.0).exp();
+        } else {
+            self.hands_kick *= (-dt * 24.0).exp();
         }
-        spring_step(&mut self.hands_kick, &mut self.hands_kick_vel, 0.0, 140.0, 0.38, dt);
-        let k = self.hands_kick;
-        let kick_offset = Vector3::new(0.0, 0.035 * k, self.hands_kick_back * k);
-        let kick_pitch = (self.hands_kick_degrees * k).to_radians();
+        self.hands_kick_slow *= (-dt * 6.5).exp();
+        let k = self.hands_kick + self.hands_kick_slow;
+        // Corrections come in small discrete jerks (~30 Hz picks, snapped to fast),
+        // sized by how hard the arms are still working.
+        self.hands_twitch_clock -= dt;
+        if self.hands_twitch_clock <= 0.0 {
+            self.hands_twitch_clock = godot::global::randf_range(0.025, 0.045) as f32;
+            let r = |a: f32| godot::global::randf_range(-a as f64, a as f64) as f32;
+            self.hands_twitch_target = Vector3::new(r(1.0), r(1.0), r(0.5)) * self.hands_kick.min(1.0);
+        }
+        self.hands_twitch = damp_v3(self.hands_twitch, self.hands_twitch_target, 55.0, dt);
+        let tw = self.hands_twitch;
+        let kick_offset = Vector3::new(0.004 * tw.x, 0.035 * k + 0.003 * tw.y, self.hands_kick_back * k);
+        let kick_pitch = (self.hands_kick_degrees * k + 1.2 * tw.y).to_radians();
+        // the shot twists the gun a little to one side; the wrists take it out with the rest
+        let kick_yaw = (5.0 * self.hands_kick_side * k + 0.8 * tw.x).to_radians();
+        let kick_roll = (7.0 * self.hands_kick_side * k + 1.0 * tw.z).to_radians();
+        // vault / climb: the gun swings down and out of the way
+        self.gun_drop = damp(self.gun_drop, self.trav_pose.gun_drop, 16.0, dt);
+        let d = self.gun_drop;
+        let kick_offset = kick_offset + Vector3::new(0.05 * d, -0.26 * d, 0.1 * d);
 
         let current_rest = self.hands_rest;
         if let Some(hands) = self.hands.as_mut() {
@@ -981,7 +1082,10 @@ impl Player {
             if hands.get_global_position().distance_to(look_target) > 0.05 {
                 hands.look_at(look_target);
             }
-            hands.rotate_object_local(Vector3::RIGHT, kick_pitch);
+            hands.rotate_object_local(Vector3::UP, kick_yaw);
+            hands.rotate_object_local(Vector3::RIGHT, kick_pitch - 0.95 * d);
+            hands.rotate_object_local(Vector3::FORWARD, kick_roll);
+            hands.rotate_object_local(Vector3::FORWARD, -0.45 * d);
             self.hands_rest = Some(rest);
         }
     }
@@ -995,13 +1099,40 @@ impl Player {
         };
         let mut hit = None;
         if let Some(mut ray) = self.reach_ray.clone() {
+            ray.set_target_position(Vector3::new(0.0, -self.wall_reach, 0.0));
             ray.force_raycast_update();
             if ray.is_colliding() {
                 hit = Some((ray.get_collision_point(), ray.get_collision_normal()));
             }
         }
         let reloading = self.gun.as_ref().map(|g| g.bind().reload_pose()).unwrap_or(0.0) > 0.1;
-        if hit.is_some() && !reloading && self.ads_t < 0.5 {
+        let plant = smoothstep(0.0, 1.0, self.trav_pose.hand);
+        if plant > 0.001 {
+            // vault / climb: the hand snaps from the gun onto the edge and stays put in the world
+            if let Some(tr) = self.trav.as_ref() {
+                let target = tr.hand_transform();
+                let from = self
+                    .lh_anchor
+                    .as_ref()
+                    .map(|a| a.get_global_transform())
+                    .unwrap_or_else(|| hand.get_global_transform());
+                if let Some(s) = self.lh_support.as_mut() {
+                    s.set_visible(false);
+                }
+                hand.set_visible(true);
+                let hooked = tr.hand_hooked();
+                if let Some(o) = self.lh_open.as_mut() {
+                    o.set_visible(!hooked);
+                }
+                if let Some(r) = self.lh_relaxed.as_mut() {
+                    r.set_visible(hooked);
+                }
+                hand.set_global_transform(from.interpolate_with(&target, plant));
+                self.wall_lerp_t = 0.0;
+                return;
+            }
+        }
+        if hit.is_some() && !reloading && self.ads_t < 0.5 && self.trav.is_none() {
             self.wall_lerp_t = (self.wall_lerp_t + dt * 6.0).min(1.0);
         } else {
             self.wall_lerp_t = (self.wall_lerp_t - dt * 8.0).max(0.0);
@@ -1026,59 +1157,157 @@ impl Player {
             .map(|a| a.get_global_transform())
             .unwrap_or_else(|| hand.get_global_transform());
         if let Some((p, n)) = hit {
-            self.lh_wall = Transform3D::new(
-                Basis::looking_at(-n, Vector3::UP, false) * Basis::from_euler(EulerOrder::YXZ, Vector3::new(0.0, 0.0, 0.15)),
-                p + n * 0.018,
-            );
+            // Palm on the wall with the wrist pointing back at the left shoulder, so the
+            // hand reads as the end of an arm instead of a glove floating on the wall.
+            let shoulder = self
+                .camera
+                .as_ref()
+                .map(|c| c.get_global_transform() * Vector3::new(-0.2, -0.32, 0.12))
+                .unwrap_or(p + n * 0.4 + Vector3::DOWN * 0.2);
+            let to_shoulder = (shoulder - p).normalized_or_zero();
+            let along = (to_shoulder - n * to_shoulder.dot(n)).try_normalized().unwrap_or(Vector3::DOWN);
+            let left = n.cross(Vector3::UP).try_normalized().unwrap_or(Vector3::LEFT);
+            // in the wall plane: fingers up and a little outward, wrist toward the body
+            let along = (along - left * 0.35).normalized();
+            let tilt = self.wall_wrist_tilt.clamp(0.0, 1.0) * 0.75;
+            let wrist = (along * tilt.cos() + n * tilt.sin()).normalized();
+            let fingers = -wrist;
+            let palm = (-n - fingers * (-n).dot(fingers)).normalized();
+            // keep the fingertips on the surface: lift the palm centre by how far the tilt sinks them
+            let lift = 0.018 + 0.075 * tilt.sin();
+            // planted a bit below the ray (chest height), so the forearm runs off the bottom of the view
+            let at = p + Vector3::DOWN * 0.09 - left * 0.03;
+            self.lh_wall = Transform3D::new(Basis::looking_at(palm, fingers, false), at + n * lift);
         }
         let t = smoothstep(0.0, 1.0, self.wall_lerp_t);
         hand.set_global_transform(from.interpolate_with(&self.lh_wall, t));
     }
 
-    fn update_mantle(&mut self, dt: f32, velocity: &mut Vector3) {
-        if self.look_for_ledge && !self.is_mantling {
-            if let Some(mut ray) = self.climb_ray.clone() {
-                let length = if self.is_crouching {
-                    self.climb_ray_length * 0.7
-                } else {
-                    self.climb_ray_length
-                };
-                ray.set_target_position(Vector3::new(0.0, -length, 0.0));
-                ray.force_raycast_update();
+    fn ray_hit(&self, from: Vector3, to: Vector3) -> Option<(Vector3, Vector3)> {
+        let mut exclude = Array::new();
+        exclude.push(self.base().get_rid());
+        let mut query = PhysicsRayQueryParameters3D::create(from, to)?;
+        query.set_exclude(&exclude);
+        let mut space = self.base().get_world_3d()?.get_direct_space_state()?;
+        let result = space.intersect_ray(&query);
+        let pos = result.get("position")?.try_to::<Vector3>().ok()?;
+        let normal = result.get("normal")?.try_to::<Vector3>().ok()?;
+        Some((pos, normal))
+    }
 
-                if ray.is_colliding() && ray.get_collision_normal().dot(Vector3::UP) > 0.7 {
-                    let hit_point = ray.get_collision_point();
-                    if let Some(collision) = self.player_collision.as_mut() {
-                        collision.set_disabled(true);
-                    }
-                    self.is_mantling = true;
-                    self.mantle_start_pos = self.base().get_global_position();
-                    self.mantle_end_pos = hit_point + Vector3::new(0.0, 0.3, 0.0);
-                    self.mantle_progress = 0.0;
-                }
+    /// Shoves rigid bodies we ran into (doors, gates, props). Walking leans on them so
+    /// they give way gradually; at sprint speed you slam through and keep going.
+    fn push_bodies(&mut self, velocity: Vector3) {
+        let v = Vector3::new(velocity.x, 0.0, velocity.z);
+        let slam = v.length() >= self.door_slam_speed;
+        let count = self.base().get_slide_collision_count();
+        let mut pushed: Vec<Rid> = Vec::new();
+        let mut slammed = false;
+        for i in 0..count {
+            let Some(c) = self.base_mut().get_slide_collision(i) else { continue };
+            let Some(obj) = c.get_collider() else { continue };
+            let Ok(mut body) = obj.try_cast::<RigidBody3D>() else { continue };
+            let rid = body.get_rid();
+            if pushed.contains(&rid) {
+                continue;
             }
-        }
-
-        if !self.is_mantling {
-            return;
-        }
-        *velocity = Vector3::ZERO;
-        self.mantle_progress = (self.mantle_progress + dt * 2.0).min(1.0);
-
-        // Up first, then forward.
-        let lift = (self.mantle_progress * 2.0).min(1.0);
-        let forward = (self.mantle_progress - 0.5).max(0.0) * 2.0;
-        let y = f32_lerp(self.mantle_start_pos.y, self.mantle_end_pos.y, lift);
-        let xz = vec3_lerp(self.mantle_start_pos, self.mantle_end_pos, forward);
-        self.base_mut()
-            .set_global_position(Vector3::new(xz.x, y, xz.z));
-
-        if self.mantle_progress >= 1.0 {
-            if let Some(collision) = self.player_collision.as_mut() {
-                collision.set_disabled(false);
+            let n = c.get_normal();
+            let Some(d) = Vector3::new(-n.x, 0.0, -n.z).try_normalized() else { continue };
+            let offset = c.get_position() - body.get_global_position();
+            let point_v = PhysicsServer3D::singleton()
+                .body_get_direct_state(rid)
+                .map(|s| s.get_velocity_at_local_position(offset))
+                .unwrap_or(Vector3::ZERO);
+            let closing = v.dot(d) - point_v.dot(d);
+            if closing <= 0.05 {
+                continue;
             }
-            self.is_mantling = false;
+            pushed.push(rid);
+            if let Some(door) = body.get_parent().and_then(|p| p.try_cast::<crate::door::Door>().ok()) {
+                door.clone().bind_mut().touched();
+            }
+            let mass = if slam { self.door_slam_mass } else { self.door_push_mass };
+            body.apply_impulse_ex(d * (mass * closing)).position(offset).done();
+            slammed |= slam;
+        }
+        if slammed {
+            self.trauma = (self.trauma + self.door_slam_shake).min(1.0);
+            self.land_vel -= 0.4;
+            // barge through rather than stopping dead
+            let keep = Vector3::new(v.x, self.base().get_velocity().y, v.z) * self.door_slam_keep;
+            self.base_mut().set_velocity(keep);
         }
     }
-}
 
+    /// Starts a vault / mantle / climb if there's something to get over ahead.
+    fn try_traverse(&mut self, velocity: Vector3, move_dir: Vector3, on_floor: bool) -> bool {
+        let xf = self.base().get_global_transform();
+        let feet = xf.origin;
+        let facing = -xf.basis.col_c();
+        let flat_facing = Vector3::new(facing.x, 0.0, facing.z).normalized_or_zero();
+        let Some(dir) = Vector3::new(move_dir.x, 0.0, move_dir.z).try_normalized() else {
+            return false;
+        };
+        // mostly forward → the full set; otherwise only low things, blind
+        let blind = dir.dot(flat_facing) < 0.7;
+        // blind ones start from the ground only (a jump would let you reach higher stuff)
+        if blind && !on_floor {
+            return false;
+        }
+        let (dir, max_height) = if blind {
+            (dir, traverse::BLIND_MAX)
+        } else {
+            (flat_facing, traverse::CLIMB_MAX)
+        };
+        let found = {
+            let this = &*self;
+            let mut ray = |a: Vector3, b: Vector3| this.ray_hit(a, b);
+            traverse::detect(feet, dir, max_height, &mut ray)
+        };
+        let Some(mut tr) = found else {
+            return false;
+        };
+        if blind {
+            tr.blind = true;
+            tr.plant = false;
+        }
+        if let Some(collision) = self.player_collision.as_mut() {
+            collision.set_disabled(true);
+        }
+        if tr.crouch {
+            self.is_crouching = true;
+        }
+        self.trav_exit_speed = Vector3::new(velocity.x, 0.0, velocity.z).length();
+        self.ledge_buffer = 0.0;
+        self.trav = Some(tr);
+        true
+    }
+
+    /// Moves the body along the active traversal; returns the velocity to use.
+    fn update_traverse(&mut self, dt: f32, velocity: Vector3) -> Vector3 {
+        let Some(mut tr) = self.trav.take() else {
+            self.trav_pose = Pose::default();
+            return velocity;
+        };
+        let done = tr.advance(dt);
+        let pose = tr.pose();
+        self.base_mut().set_global_position(pose.feet);
+        self.trav_pose = pose;
+        if !done {
+            self.trav = Some(tr);
+            return Vector3::ZERO;
+        }
+        if let Some(collision) = self.player_collision.as_mut() {
+            collision.set_disabled(false);
+        }
+        self.trav_pose = Pose::default();
+        // carry on moving: a vault keeps your run, a climb leaves you stepping forward
+        let (speed, dip) = match tr.kind {
+            TraverseKind::Vault => (self.trav_exit_speed.max(self.speed * 0.8), 1.2 + 0.4 * (tr.start.y + tr.height - tr.end.y)),
+            TraverseKind::Mantle => (self.speed * 0.5, 0.5),
+            TraverseKind::Climb => (self.speed * 0.4, 0.8),
+        };
+        self.land_vel -= dip;
+        tr.inward * speed
+    }
+}

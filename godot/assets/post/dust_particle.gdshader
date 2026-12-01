@@ -11,6 +11,10 @@ uniform float self_glow = 0.06;
 uniform float noise_scale = 0.8;
 uniform float noise_amount = 1.0;   // 0 = plain soft dot (specks)
 instance uniform float fade = 1.0;  // per-emitter fade-out (old clouds making room)
+// Sprites shrink away as the camera gets close (relative to their size), so walking
+// through a cloud never fills the screen with layers of transparency.
+uniform float near_fade_dist = 0.55;   // metres: always gone this close
+uniform float near_fade_size = 1.3;    // sizes: start shrinking within this many puff-widths
 
 varying vec2 noise_offset;
 
@@ -20,7 +24,13 @@ void vertex() {
 	float a = INSTANCE_CUSTOM.x;
 	mat_world = mat_world * mat4(vec4(cos(a), -sin(a), 0.0, 0.0), vec4(sin(a), cos(a), 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 	MODELVIEW_MATRIX = VIEW_MATRIX * mat_world;
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0), vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0), vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+	float size = length(MODEL_MATRIX[0].xyz);
+	float dist = -(VIEW_MATRIX * vec4(MODEL_MATRIX[3].xyz, 1.0)).z;
+	float near = smoothstep(near_fade_dist * 0.5, near_fade_dist, dist)
+		* smoothstep(near_fade_size * 0.45, near_fade_size, dist / max(size, 0.01));
+	// zero size = zero pixels drawn
+	size *= near;
+	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(size, 0.0, 0.0, 0.0), vec4(0.0, size, 0.0, 0.0), vec4(0.0, 0.0, size, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 	MODELVIEW_NORMAL_MATRIX = mat3(MODELVIEW_MATRIX);
 	// each puff samples a different patch of noise, drifting slowly as it ages
 	noise_offset = MODEL_MATRIX[3].xz * 0.37 + vec2(INSTANCE_CUSTOM.y * 0.15, MODEL_MATRIX[3].y * 0.21);

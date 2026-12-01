@@ -19,10 +19,6 @@ shader = ExtResource("post_shader")
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, -0.25, 1.45, 0)
 target_position = Vector3(0, -0.7, 0)
 
-[node name="ClimbRay" type="RayCast3D" parent="." unique_id=1475894307]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.1, -0.6)
-target_position = Vector3(0, -1.5, 0)
-
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1309413514]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
 shape = SubResource("BoxShape3D_7dm0k")

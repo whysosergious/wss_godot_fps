@@ -767,7 +767,7 @@ fn build_halo(s: &Settings, stripes: &[StripeSeg]) -> Option<Gd<ArrayMesh>> {
     st.commit()
 }
 
-fn load_or(path: &str, fallback: Color) -> Gd<Material> {
+pub(crate) fn load_or(path: &str, fallback: Color) -> Gd<Material> {
     // Loaded resources are cached by Godot, so every piece shares one material.
     if let Ok(mat) = try_load::<Material>(path) {
         return mat;
@@ -777,7 +777,7 @@ fn load_or(path: &str, fallback: Color) -> Gd<Material> {
     mat.upcast()
 }
 
-fn base_material(surface: PieceSurface) -> Gd<Material> {
+pub(crate) fn base_material(surface: PieceSurface) -> Gd<Material> {
     match surface {
         PieceSurface::Concrete => load_or(
             "res://assets/kit/kit_concrete.tres",
@@ -790,14 +790,14 @@ fn base_material(surface: PieceSurface) -> Gd<Material> {
     }
 }
 
-fn trim_material() -> Gd<Material> {
+pub(crate) fn trim_material() -> Gd<Material> {
     load_or(
         "res://assets/kit/kit_trim.tres",
         Color::from_rgb(0.03, 0.03, 0.035),
     )
 }
 
-fn stripe_material(color: Color, energy: f32) -> Gd<Material> {
+pub(crate) fn stripe_material(color: Color, energy: f32) -> Gd<Material> {
     let mut mat = StandardMaterial3D::new_gd();
     // Faint body colour so the diffuser reads as a frosted tube, not a hole.
     mat.set_albedo(Color::from_rgb(color.r * 0.3, color.g * 0.3, color.b * 0.3));

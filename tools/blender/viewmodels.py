@@ -332,15 +332,13 @@ def build_right_hand():
     # web between thumb and index
     capsule(P(0.02, -0.022, 0.04), t1, 0.011, 0.01, "glove")
 
-    # wrist, cuff, sleeve: back toward the camera and down-right to the elbow
+    # wrist and cuff only (no forearm): the glove ends just past the wrist
     wrist = palm_c - d * 0.05 + n * -0.002
     elbow = wrist + Vector((0.07, -0.29, -0.2))
     arm = (elbow - wrist).normalized()
     capsule(palm_c - d * 0.02, wrist, 0.022, 0.024, "glove")
     cyl(wrist - arm * 0.004, wrist + arm * 0.03, 0.03, "glove_pad", verts=14, cap_bevel=0.004)
     cyl(wrist + arm * 0.014, wrist + arm * 0.019, 0.0312, "neon_cuff", verts=14, smooth=False)
-    cyl(wrist + arm * 0.028, elbow, 0.034, "sleeve", verts=14, r1=0.046)
-    cyl(wrist + arm * 0.026, wrist + arm * 0.05, 0.037, "sleeve_trim", verts=14, cap_bevel=0.004)
     return join("RightGlove")
 
 
@@ -382,8 +380,6 @@ def build_support_hand():
     capsule(palm_c - d * 0.022, wrist, 0.022, 0.024, "glove")
     cyl(wrist - arm * 0.004, wrist + arm * 0.03, 0.03, "glove_pad", verts=14, cap_bevel=0.004)
     cyl(wrist + arm * 0.014, wrist + arm * 0.019, 0.0312, "neon_cuff", verts=14, smooth=False)
-    cyl(wrist + arm * 0.028, elbow, 0.034, "sleeve", verts=14, r1=0.046)
-    cyl(wrist + arm * 0.026, wrist + arm * 0.05, 0.037, "sleeve_trim", verts=14, cap_bevel=0.004)
     hand = join("Support")
 
     # anchor in the free left hand's convention (fingers +Z, palm facing +Y) so the
@@ -453,8 +449,6 @@ def build_left_hand():
     capsule(Vector((0, 0, -0.03)), wrist, 0.022, 0.024, "glove")
     cyl(wrist - arm * 0.004, wrist + arm * 0.03, 0.03, "glove_pad", verts=14, cap_bevel=0.004)
     cyl(wrist + arm * 0.014, wrist + arm * 0.019, 0.0312, "neon_cuff", verts=14, smooth=False)
-    cyl(wrist + arm * 0.028, elbow, 0.034, "sleeve", verts=14, r1=0.046)
-    cyl(wrist + arm * 0.026, wrist + arm * 0.05, 0.037, "sleeve_trim", verts=14, cap_bevel=0.004)
     arm_obj = join("Arm")
     return [arm_obj, open_obj, fist_obj]
 

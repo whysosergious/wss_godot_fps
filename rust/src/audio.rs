@@ -102,3 +102,37 @@ pub fn dry_click() -> Gd<AudioStreamWav> {
         .collect();
     to_stream(&out)
 }
+
+/// Door / gate hitting its stop: a dull thump with a short metallic ring and rattle.
+/// `metal` 0 = heavy door, 1 = light gate (less thump, brighter ring).
+pub fn door_slam(seed: u32, metal: f32) -> Gd<AudioStreamWav> {
+    let len = (RATE as f32 * 0.9) as usize;
+    let mut rng = Rng(seed | 1);
+    let mut out = vec![0.0f32; len];
+    let (mut lp, mut lp2) = (0.0f32, 0.0f32);
+    let tau = std::f32::consts::TAU;
+    let ring = [(310.0f32, 0.5f32), (523.0, 0.35), (797.0, 0.25), (1210.0, 0.15)];
+    let shift = 1.0 + metal * 0.6;
+    for (i, o) in out.iter_mut().enumerate() {
+        let t = i as f32 / RATE as f32;
+        let n = rng.next();
+        lp += (n - lp) * 0.08;
+        lp2 += (n - lp2) * 0.35;
+        let f = 62.0 + 40.0 * (-t / 0.02).exp();
+        let thump = (tau * f * t).sin() * (-t / 0.12).exp() * (1.3 - metal);
+        let knock = lp * (-t / 0.05).exp() * 2.0;
+        let mut r = 0.0;
+        for (k, (hz, a)) in ring.iter().enumerate() {
+            r += (tau * hz * shift * t + k as f32).sin() * a * (-t / (0.18 + 0.1 * metal)).exp();
+        }
+        // loose hardware rattling for a moment after
+        let rattle = if rng.next() > 0.9 { lp2 * (-t / 0.09).exp() * 1.5 } else { 0.0 };
+        // a little room
+        let tail = lp * (-t / 0.35).exp() * 0.5 * (1.0 - (-t / 0.02).exp());
+        *o = thump + knock + r * (0.25 + 0.35 * metal) + rattle + tail;
+    }
+    for s in out.iter_mut() {
+        *s = (*s * 1.3).tanh();
+    }
+    to_stream(&out)
+}

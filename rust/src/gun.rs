@@ -127,6 +127,7 @@ impl INode3D for Gun {
     }
 
     fn ready(&mut self) {
+        crate::dev::register(&mut self.to_gd().upcast(), None, &[]);
         self.base_transform = self.base().get_transform();
         self.ammo = self.capacity;
 
