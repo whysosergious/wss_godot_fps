@@ -6423,3 +6423,9 @@ ambient_mode = 0
 
 [node name="Player" parent="." unique_id=144344579 instance=ExtResource("player")]
 transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -10, 0.05, 20)
+
+[node name="DroneA" type="Drone" parent="."]
+transform = Transform3D(6.12323e-17, 0, -1, 0, 1, 0, 1, 0, 6.12323e-17, 11.5, 2.6, 21)
+
+[node name="DroneB" type="Drone" parent="."]
+transform = Transform3D(6.12323e-17, 0, 1, 0, 1, 0, -1, 0, 6.12323e-17, 29, 2.6, 15)

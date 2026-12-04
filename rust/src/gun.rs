@@ -40,6 +40,15 @@ pub struct Gun {
     ammo: i32,
     reload_timer: f32,
     cylinder: Option<Gd<Node3D>>,
+    /// Damage per round (drones have 100 health).
+    #[export]
+    damage: f32,
+    /// Swing-out arm carrying the cylinder (pivots along the barrel axis, out to the left).
+    crane: Option<Gd<Node3D>>,
+    crane_open: f32,
+    /// How far the cylinder swings out for a reload (degrees).
+    #[export]
+    crane_swing_degrees: f32,
     cylinder_angle: f32,
     cylinder_target: f32,
 
@@ -97,6 +106,10 @@ impl INode3D for Gun {
             ammo: 6,
             reload_timer: 0.0,
             cylinder: None,
+            damage: 38.0,
+            crane: None,
+            crane_open: 0.0,
+            crane_swing_degrees: 78.0,
             cylinder_angle: 0.0,
             cylinder_target: 0.0,
 
@@ -144,6 +157,13 @@ impl INode3D for Gun {
             .done()
             .and_then(|n| n.try_cast::<Node3D>().ok());
 
+        self.crane = self
+            .base()
+            .find_child_ex("Crane")
+            .owned(false)
+            .done()
+            .and_then(|n| n.try_cast::<Node3D>().ok());
+
         let mut light = OmniLight3D::new_alloc();
         light.set_name("MuzzleFlash");
         light.set_color(self.flash_color);
@@ -178,6 +198,8 @@ impl INode3D for Gun {
             light_color: self.tracer_color,
             light_energy: self.bullet_light_energy,
             spark_mesh: make_glow_mesh(Vector3::new(0.01, 0.01, 0.04), self.tracer_color, 8.0),
+            damage: self.damage,
+            hostile: false,
         });
     }
 
@@ -186,13 +208,24 @@ impl INode3D for Gun {
 
         if self.reload_timer > 0.0 {
             self.reload_timer -= dt;
-            // spin the cylinder while it's "open"
-            self.cylinder_target += 720.0 * dt;
+            // spin the cylinder once it has swung out
+            if self.crane_open > 0.8 {
+                self.cylinder_target += 720.0 * dt;
+            }
             if self.reload_timer <= 0.0 {
                 self.reload_timer = 0.0;
                 self.ammo = self.capacity;
                 self.cylinder_target = (self.cylinder_target / 60.0).round() * 60.0;
             }
+        }
+        // crane: flicked open as the reload starts, snapped shut just before it ends
+        let open = if self.reload_timer > 0.35 && self.reload_timer < self.reload_time - 0.12 { 1.0 } else { 0.0 };
+        self.crane_open = damp(self.crane_open, open, if open > 0.5 { 14.0 } else { 22.0 }, dt);
+        let swing = self.crane_open * self.crane_swing_degrees;
+        if let Some(crane) = self.crane.as_mut() {
+            let mut r = crane.get_rotation();
+            r.z = swing.to_radians();
+            crane.set_rotation(r);
         }
         let reloading = if self.reload_timer > 0.15 { 1.0 } else { 0.0 };
         self.reload_pose = damp(self.reload_pose, reloading, 9.0, dt);

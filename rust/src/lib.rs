@@ -5,6 +5,7 @@ mod bullet;
 mod data_node;
 mod dev;
 mod door;
+mod drone;
 mod fx;
 mod gun;
 mod helpers;

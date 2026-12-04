@@ -16,7 +16,14 @@ pub struct BulletParams {
     pub light_color: Color,
     pub light_energy: f32,
     pub spark_mesh: Gd<Mesh>,
+    /// Damage dealt to anything with a `take_hit(damage, point, dir)` method.
+    pub damage: f32,
+    /// Fired by an enemy: can hurt the player and whizzes past their head.
+    pub hostile: bool,
 }
+
+/// How close (m) to the head an enemy round must pass to count as a near miss.
+const NEAR_MISS: f32 = 1.1;
 
 /// A physical projectile: travels with real speed and drop, swept with a ray
 /// every physics tick so it can't tunnel through thin walls.
@@ -38,6 +45,10 @@ pub struct Bullet {
     tracer_max_length: f32,
     spark_mesh: Gd<Mesh>,
     light_color: Color,
+    damage: f32,
+    /// Enemy rounds: the player (for the near-miss call) and their head (camera).
+    target: Option<(Gd<Node>, Gd<Node3D>)>,
+    whizzed: bool,
 }
 
 impl Bullet {
@@ -58,6 +69,17 @@ impl Bullet {
 
         let mut exclude_arr = Array::new();
         exclude_arr.push(exclude);
+        let target = if params.hostile {
+            parent
+                .get_tree()
+                .and_then(|mut t| t.get_first_node_in_group("player"))
+                .and_then(|p| {
+                    let head = p.try_get_node_as::<Node3D>("Head/Camera")?;
+                    Some((p, head))
+                })
+        } else {
+            None
+        };
 
         let mut bullet = Gd::from_init_fn(|base| Bullet {
             base,
@@ -72,6 +94,9 @@ impl Bullet {
             tracer_max_length: params.tracer_max_length,
             spark_mesh: params.spark_mesh.clone(),
             light_color: params.light_color,
+            damage: params.damage,
+            target,
+            whizzed: false,
         });
         bullet.set_name("Bullet");
         bullet.add_child(&tracer);
@@ -91,6 +116,26 @@ impl Bullet {
             muzzle,
         ));
         bullet.reset_physics_interpolation();
+    }
+
+    /// Enemy round passing the player's head this tick: tell them how close it came.
+    fn check_near_miss(&mut self, from: Vector3, to: Vector3) {
+        if self.whizzed {
+            return;
+        }
+        let Some((player, head)) = self.target.clone() else { return };
+        let h = head.get_global_position();
+        let seg = to - from;
+        let len2 = seg.length_squared().max(1e-6);
+        let k = ((h - from).dot(seg) / len2).clamp(0.0, 1.0);
+        let closest = from + seg * k;
+        let d = closest.distance_to(h);
+        if d < NEAR_MISS && k > 0.0 && k < 1.0 {
+            self.whizzed = true;
+            let strength = 1.0 - d / NEAR_MISS;
+            let mut p = player;
+            p.call("near_miss", &[strength.to_variant(), closest.to_variant()]);
+        }
     }
 
     fn sweep(&self, from: Vector3, to: Vector3) -> Option<(Vector3, Vector3, Gd<Object>)> {
@@ -120,6 +165,16 @@ impl INode3D for Bullet {
         let to = self.base().get_global_position() + self.velocity * dt;
 
         if let Some((pos, normal, collider)) = self.sweep(from, to) {
+            let dir = self.velocity.normalized();
+            let mut hittable = collider.clone();
+            let damageable = hittable.has_method("take_hit");
+            if damageable {
+                hittable.call("take_hit", &[self.damage.to_variant(), pos.to_variant(), dir.to_variant()]);
+            }
+            let hit_player = self.target.as_ref().map(|(p, _)| p.instance_id() == collider.instance_id()).unwrap_or(false);
+            if !hit_player {
+                self.check_near_miss(from, pos);
+            }
             if let Ok(mut body) = collider.try_cast::<RigidBody3D>() {
                 let local = pos - body.get_global_position();
                 body.apply_impulse_ex(self.velocity.normalized() * self.impulse)
@@ -129,12 +184,15 @@ impl INode3D for Bullet {
             if let Some(mut parent) = self.base().get_parent() {
                 Impact::spawn(&mut parent, pos, normal, self.light_color, &self.spark_mesh);
             }
-            if let Some(mut dust) = crate::fx::Dust::find(&self.base().clone().upcast()) {
-                dust.bind_mut().on_impact(pos, normal);
+            if !damageable {
+                if let Some(mut dust) = crate::fx::Dust::find(&self.base().clone().upcast()) {
+                    dust.bind_mut().on_impact(pos, normal);
+                }
             }
             self.base_mut().queue_free();
             return;
         }
+        self.check_near_miss(from, to);
 
         self.traveled += from.distance_to(to);
         self.sweep_from = to;

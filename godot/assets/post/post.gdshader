@@ -34,6 +34,9 @@ uniform float saturation = 1.12;
 
 uniform float pulse = 0.0;           // 1 on a shot, decays (set by the player)
 uniform float haze = 0.0;            // room dust 0..1 (set by the player)
+uniform float blur = 0.0;            // near miss: radial smear + aberration 0..1 (player)
+uniform float hurt = 0.0;            // just got hit: red at the edges 0..1 (player)
+uniform float low_health = 0.0;      // hurt badly: pulsing red, drained colour 0..1 (player)
 
 vec3 bright(vec2 uv, float lod) {
 	vec3 c = textureLod(screen, clamp(uv, vec2(0.001), vec2(0.999)), lod).rgb;
@@ -75,11 +78,25 @@ void fragment() {
 	vec2 from_center = uv - 0.5;
 
 	// chromatic aberration, stronger at the edges and on each shot
-	float ca = aberration * (1.0 + pulse * 5.0);
+	float ca = aberration * (1.0 + pulse * 5.0 + blur * 9.0 + hurt * 3.0);
 	vec3 col;
 	col.r = texture(screen_px, uv + from_center * ca * 2.0).r;
 	col.g = texture(screen_px, uv).g;
 	col.b = texture(screen_px, uv - from_center * ca * 2.0).b;
+
+	// near miss: the view smears outward from the centre for a moment (cheap: a few
+	// soft mip taps marching toward the middle), strongest at the edges
+	if (blur > 0.002) {
+		vec3 smear = vec3(0.0);
+		for (int i = 0; i < 6; i++) {
+			float k = float(i) / 5.0;
+			vec2 suv = mix(uv, vec2(0.5), k * 0.09 * blur);
+			smear += textureLod(screen, suv, 1.0 + blur * 2.5).rgb;
+		}
+		smear /= 6.0;
+		float edge = smoothstep(0.05, 0.55, length(from_center));
+		col = mix(col, smear, clamp(blur * (0.45 + 0.55 * edge), 0.0, 0.9));
+	}
 
 	// lens ghosts: bright spots mirrored through the centre
 	vec2 g_uv = vec2(1.0) - uv;
@@ -134,6 +151,13 @@ void fragment() {
 	// vignette, a little heavier as the air gets thick
 	float v = smoothstep(0.85, 0.2, length(from_center * vec2(1.1, 1.0)));
 	col *= mix(1.0 - vignette - haze * 0.15, 1.0, v);
+
+	// damage: a red bloom in from the edges on a hit; low health pulses, drains colour
+	float beat = 0.65 + 0.35 * sin(TIME * 5.5);
+	float red = clamp(hurt * 0.9 + low_health * 0.55 * beat, 0.0, 1.0) * (1.0 - v * 0.85);
+	float grey = dot(col, vec3(0.2126, 0.7152, 0.0722));
+	col = mix(col, vec3(grey), low_health * 0.6);
+	col = mix(col, vec3(0.55, 0.015, 0.03) * (0.6 + grey), red * 0.85);
 
 	// grain
 	float n = hash(px + fract(TIME) * 37.0) - 0.5;

@@ -225,6 +225,10 @@ volumetric_fog_ambient_inject = 0.5
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Env")
 '''
+# enemies: two combat drones, one either side of the central platform
+drones = "\n\n".join('[node name="%s" type="Drone" parent="."]\ntransform = %s' % (n, xf(p, yaw))
+                      for n, p, yaw in (("DroneA", (11.5, 2.6, 21), -90), ("DroneB", (29, 2.6, 15), 90)))
+nodes.append(drones)
 player = '''[node name="Player" parent="." instance=ExtResource("player")]
 transform = ''' + xf((-10, 0.05, 20), -90)
 open(out, "w").write(header + "\n" + "\n\n".join(nodes) + "\n\n" + player + "\n")

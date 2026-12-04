@@ -1,5 +1,5 @@
 use godot::classes::{
-    input::MouseMode, BoxShape3D, Camera3D, CharacterBody3D, CollisionShape3D, ColorRect,
+    input::MouseMode, AudioStreamPlayer, AudioStreamPlayer3D, BoxShape3D, Camera3D, CharacterBody3D, CollisionShape3D, ColorRect,
     ICharacterBody3D, Input, InputEvent, InputEventMouseMotion, Node3D,
     PhysicsRayQueryParameters3D, RayCast3D, Engine, AudioServer, ShaderMaterial, PhysicsServer3D, RigidBody3D,
 };
@@ -10,6 +10,17 @@ use crate::fx::Dust;
 use crate::gun::Gun;
 use crate::traverse::{self, Kind as TraverseKind, Pose, Traverse};
 use crate::helpers::{damp, damp_v3, f32_lerp, smoothstep, spring_step, vec3_lerp};
+
+/// Which of the free left hand's pose meshes is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum LeftPose {
+    Open,
+    Fist,
+    Hook,
+}
+
+/// Height of the three sight dots in the revolver model (Godot axes); see viewmodels.py.
+const SIGHT_DOT_Y: f32 = 0.0745;
 
 /// First-person controller with Bodycam-style free aim:
 /// the crosshair moves inside a soft deadzone, the view always turns a little,
@@ -55,7 +66,7 @@ struct Player {
     /// Degrees of turn per pixel of mouse movement.
     #[export]
     mouse_sensitivity: f32,
-    /// Half-size of the free-aim zone, in degrees (x = horizontal, y = vertical).
+    /// Hip fire: half-size of the free-aim zone, in degrees (x = horizontal, y = vertical).
     #[export]
     deadzone_degrees: Vector2,
     /// Share of mouse movement that turns the view while the crosshair is at the centre.
@@ -89,9 +100,16 @@ struct Player {
     ads_fov: f32,
     #[export]
     ads_speed: f32,
-    /// Deadzone multiplier while aiming down sights.
+    /// Aiming down sights: half-size of the free-aim zone, in degrees.
     #[export]
-    ads_deadzone_scale: f32,
+    ads_deadzone_degrees: Vector2,
+    /// Eye to rear sight distance when aiming down sights (m).
+    #[export(range = (0.12, 0.45, 0.005))]
+    ads_eye_relief: f32,
+    /// How much hand lag (turning, walking, breathing) is let through in ADS, which is
+    /// what knocks the sights out of line; 0 keeps them glued together.
+    #[export(range = (0.0, 1.0, 0.01))]
+    ads_sway: f32,
     ads_t: f32,
 
     #[export]
@@ -187,6 +205,9 @@ struct Player {
     /// Kick still to be fed in: the snap is spread over a frame or two, not a teleport.
     hands_kick_pending: f32,
     hands_rest: Option<Vector3>,
+    /// Rear notch floor and front post top, in the Hands node's space.
+    sight_rear: Vector3,
+    sight_front: Vector3,
     /// Camera pitch per m/s² of forward acceleration: the head lags when you start, pitches when you stop.
     #[export]
     momentum_lean: f32,
@@ -202,6 +223,36 @@ struct Player {
     land_vel: f32,
     was_on_floor: bool,
     trauma: f32,
+
+    // ── health / damage feel ────────────────────────────────────
+    #[export]
+    max_health: f32,
+    health: f32,
+    /// Seconds after the last hit before health starts coming back.
+    #[export]
+    regen_delay: f32,
+    /// Health per second once regen kicks in.
+    #[export]
+    regen_rate: f32,
+    since_hit: f32,
+    /// Hit punch (pitch, yaw, roll in degrees) on a spring, plus its velocity.
+    hurt_punch: Vector3,
+    hurt_punch_vel: Vector3,
+    /// How hard a hit punches the view (deg/s of kick per unit).
+    #[export]
+    hurt_punch_strength: f32,
+    /// 0..1 red flash at the screen edges after a hit.
+    hurt_flash: f32,
+    /// 0..1 radial blur + aberration after a near miss.
+    blur: f32,
+    /// Seconds since death (negative = alive).
+    dead_t: f32,
+    spawn_xf: Transform3D,
+    hurt_audio: Option<Gd<AudioStreamPlayer>>,
+    hurt_sounds: Vec<Gd<godot::classes::AudioStream>>,
+    whiz_audio: Vec<Gd<AudioStreamPlayer3D>>,
+    whiz_sounds: Vec<Gd<godot::classes::AudioStream>>,
+    whiz_next: usize,
     fov_kick: f32,
     pulse: f32,
     shake_time: f32,
@@ -211,6 +262,8 @@ struct Player {
     // ── crosshair / hands ───────────────────────────────────────
     #[export]
     crosshair_visible: bool,
+    #[export]
+    crosshair_color: Color,
     #[export]
     hands_horizontal_sway: f32,
     #[export]
@@ -239,9 +292,16 @@ struct Player {
     wall_lerp_t: f32,
     /// 0 standing still .. ~1.6 sprinting, on the floor (drives the arm swing).
     walk_amt: f32,
+    /// 0..1 how much we're running (sprint on the floor): off hand lets go and pumps.
+    run_amt: f32,
+    /// Seconds left holding the crouch you land a climb in, before standing up.
+    land_crouch: f32,
+    /// 0..1 progress of standing up out of that crouch (1 = done).
+    land_stand: f32,
     idle_time: f32,
     lh_open: Option<Gd<Node3D>>,
     lh_relaxed: Option<Gd<Node3D>>,
+    lh_hook: Option<Gd<Node3D>>,
     lh_support: Option<Gd<Node3D>>,
     lh_anchor: Option<Gd<Node3D>>,
     lh_wall: Transform3D,
@@ -266,8 +326,8 @@ impl ICharacterBody3D for Player {
         Self {
             base,
 
-            speed: 2.0,
-            sprint_speed: 4.2,
+            speed: 2.6,
+            sprint_speed: 5.4,
             crouch_speed: 1.2,
             ground_accel: 7.0,
             ground_decel: 9.0,
@@ -302,10 +362,12 @@ impl ICharacterBody3D for Player {
             fov: 90.0,
             ads_fov: 65.0,
             ads_speed: 10.0,
-            ads_deadzone_scale: 0.3,
+            ads_deadzone_degrees: Vector2::new(7.2, 4.8),
+            ads_eye_relief: 0.3,
+            ads_sway: 0.35,
             ads_t: 0.0,
 
-            bob_amount: 0.05,
+            bob_amount: 0.075,
             bob_frequency: 2.3,
             bob_time: 0.0,
             bob_offset: Vector3::ZERO,
@@ -351,6 +413,8 @@ impl ICharacterBody3D for Player {
             hands_twitch_clock: 0.0,
             hands_kick_pending: 0.0,
             hands_rest: None,
+            sight_rear: Vector3::new(0.0, SIGHT_DOT_Y, 0.034),
+            sight_front: Vector3::new(0.0, SIGHT_DOT_Y, -0.19),
             momentum_lean: 0.35,
             landing_dip: 0.035,
             prev_velocity: Vector3::ZERO,
@@ -362,6 +426,23 @@ impl ICharacterBody3D for Player {
             land_vel: 0.0,
             was_on_floor: true,
             trauma: 0.0,
+            max_health: 100.0,
+            health: 100.0,
+            regen_delay: 4.0,
+            regen_rate: 14.0,
+            since_hit: 99.0,
+            hurt_punch: Vector3::ZERO,
+            hurt_punch_vel: Vector3::ZERO,
+            hurt_punch_strength: 1.0,
+            hurt_flash: 0.0,
+            blur: 0.0,
+            dead_t: -1.0,
+            spawn_xf: Transform3D::IDENTITY,
+            hurt_audio: None,
+            hurt_sounds: Vec::new(),
+            whiz_audio: Vec::new(),
+            whiz_sounds: Vec::new(),
+            whiz_next: 0,
             fov_kick: 0.0,
             pulse: 0.0,
             shake_time: 0.0,
@@ -369,6 +450,7 @@ impl ICharacterBody3D for Player {
             dust: None,
 
             crosshair_visible: true,
+            crosshair_color: Color::WHITE,
             hands_horizontal_sway: 0.2,
             hands_vertical_sway: 0.1,
             hands_turn_lag: 0.0006,
@@ -385,9 +467,13 @@ impl ICharacterBody3D for Player {
             gun_drop: 0.0,
             wall_lerp_t: 0.0,
             walk_amt: 0.0,
+            run_amt: 0.0,
+            land_crouch: 0.0,
+            land_stand: 1.0,
             idle_time: 0.0,
             lh_open: None,
             lh_relaxed: None,
+            lh_hook: None,
             lh_support: None,
             lh_anchor: None,
             lh_wall: Transform3D::IDENTITY,
@@ -408,6 +494,24 @@ impl ICharacterBody3D for Player {
 
     fn ready(&mut self) {
         Input::singleton().set_mouse_mode(MouseMode::CAPTURED);
+        self.base_mut().add_to_group("player");
+        self.spawn_xf = self.base().get_global_transform();
+        self.health = self.max_health;
+        let mut hurt = AudioStreamPlayer::new_alloc();
+        hurt.set_volume_db(-3.0);
+        hurt.set_max_polyphony(3);
+        self.base_mut().add_child(&hurt);
+        self.hurt_audio = Some(hurt);
+        self.hurt_sounds = (0..3).map(|i| crate::audio::hurt(311 + i * 17).upcast()).collect();
+        self.whiz_sounds = (0..4).map(|i| crate::audio::whiz(901 + i * 29).upcast()).collect();
+        for _ in 0..3 {
+            let mut w = AudioStreamPlayer3D::new_alloc();
+            w.set_as_top_level(true);
+            w.set_unit_size(2.0);
+            w.set_volume_db(2.0);
+            self.base_mut().add_child(&w);
+            self.whiz_audio.push(w);
+        }
         crate::dev::register(&mut self.to_gd().upcast(), None, &[]);
 
         let head = self.base().get_node_as::<Node3D>("Head");
@@ -429,6 +533,7 @@ impl ICharacterBody3D for Player {
             };
             self.lh_open = find("Open");
             self.lh_relaxed = find("Relaxed");
+            self.lh_hook = find("Hook");
             crate::viewmodel::stylize(&lh.clone().upcast());
         }
         if let Some(hands) = self.hands.as_ref() {
@@ -444,6 +549,15 @@ impl ICharacterBody3D for Player {
             self.lh_anchor = find("SupportAnchor");
         }
         self.reach_ray = Some(self.base().get_node_as::<RayCast3D>("ReachRay"));
+        // Sight points (revolver model space) carried into the Hands node's space.
+        if let (Some(rh), Some(gun)) = (
+            self.base().try_get_node_as::<Node3D>("Head/Hands/RightHand"),
+            self.gun.clone(),
+        ) {
+            let xf = rh.get_transform() * gun.get_transform();
+            self.sight_rear = xf * Vector3::new(0.0, SIGHT_DOT_Y, 0.034);
+            self.sight_front = xf * Vector3::new(0.0, SIGHT_DOT_Y, -0.19);
+        }
 
         // Crouch resizes the box instead of scaling the node (Jolt dislikes scaled shapes).
         let collision = self
@@ -520,9 +634,18 @@ impl ICharacterBody3D for Player {
         }
         let haze = self.dust.as_ref().map(|d| d.bind().haze()).unwrap_or(0.0);
         let pulse = self.pulse;
+        let (blur, hurt) = (self.blur, self.hurt_flash);
+        let low = if self.dead_t >= 0.0 {
+            1.0
+        } else {
+            1.0 - smoothstep(0.15, 0.5, self.health / self.max_health.max(1.0))
+        };
         if let Some(post) = self.post.as_mut() {
             post.set_shader_parameter("pulse", &pulse.to_variant());
             post.set_shader_parameter("haze", &haze.to_variant());
+            post.set_shader_parameter("blur", &blur.to_variant());
+            post.set_shader_parameter("hurt", &hurt.to_variant());
+            post.set_shader_parameter("low_health", &low.to_variant());
         }
     }
 
@@ -537,8 +660,22 @@ impl ICharacterBody3D for Player {
         let time_scale = Engine::singleton().get_time_scale() as f32;
         let real_dt = if time_scale > 0.0 { dt / time_scale } else { dt };
 
+        // ── health, hit feel ──────────────────────────────────
+        self.hurt_flash *= (-2.6 * real_dt).exp();
+        self.blur *= (-5.5 * real_dt).exp();
+        self.since_hit += dt;
+        if self.dead_t >= 0.0 {
+            self.dead_t += real_dt;
+            if self.dead_t > 2.8 {
+                self.respawn();
+            }
+        } else if self.since_hit > self.regen_delay {
+            self.health = (self.health + self.regen_rate * dt).min(self.max_health);
+        }
+        let dead = self.dead_t >= 0.0;
+
         // ── ADS ────────────────────────────────────────────────
-        let ads_target = if input.is_action_pressed("ads") { 1.0 } else { 0.0 };
+        let ads_target = if input.is_action_pressed("ads") && !dead { 1.0 } else { 0.0 };
         self.ads_t = damp(self.ads_t, ads_target, self.ads_speed, real_dt);
         // shot feel decays in real time, even in bullet time
         self.trauma = (self.trauma - real_dt * 1.8).max(0.0);
@@ -580,6 +717,9 @@ impl ICharacterBody3D for Player {
         // ── movement ──────────────────────────────────────────
         let velocity = if self.trav.is_some() {
             Vector3::ZERO
+        } else if dead {
+            let v = self.base().get_velocity();
+            Vector3::new(v.x * 0.9, v.y - self.gravity * dt, v.z * 0.9)
         } else {
             self.update_movement(dt)
         };
@@ -597,7 +737,7 @@ impl ICharacterBody3D for Player {
                 gun.bind_mut().reload();
             }
         }
-        if input.is_action_just_pressed("shoot") {
+        if input.is_action_just_pressed("shoot") && !dead {
             if self.swallow_shot {
                 self.swallow_shot = false;
             } else if self.fire_timer <= 0.0 {
@@ -618,6 +758,96 @@ impl ICharacterBody3D for Player {
 
 #[godot_api]
 impl Player {
+    /// A round (or anything else) hit the player. `dir` is the way it was travelling.
+    #[func]
+    fn take_hit(&mut self, damage: f32, point: Vector3, dir: Vector3) {
+        if self.dead_t >= 0.0 {
+            return;
+        }
+        let _ = point;
+        self.health -= damage;
+        self.since_hit = 0.0;
+        self.hurt_flash = (self.hurt_flash + 0.55 + damage / 40.0).min(1.0);
+        self.trauma = (self.trauma + 0.35 + damage / 60.0).min(1.0);
+        // Punch the view away from the shot: from the front the head snaps back and up,
+        // from a side it turns and rolls away. Plus a little random jolt.
+        let cam_basis = self.camera.as_ref().map(|c| c.get_global_transform().basis).unwrap_or(Basis::IDENTITY);
+        let local = cam_basis.transposed() * dir.normalized_or_zero();
+        let r = |a: f32| godot::global::randf_range(-a as f64, a as f64) as f32;
+        let k = self.hurt_punch_strength * (0.6 + damage / 25.0);
+        self.hurt_punch_vel += Vector3::new(
+            (140.0 * local.z.max(0.2) + r(50.0)) * k,
+            (-110.0 * local.x + r(60.0)) * k,
+            (150.0 * local.x + r(80.0)) * k,
+        );
+        self.land_vel -= 0.5 * k;
+        if let (Some(p), false) = (self.hurt_audio.as_mut(), self.hurt_sounds.is_empty()) {
+            let i = (godot::global::randi() as usize) % self.hurt_sounds.len();
+            p.set_stream(&self.hurt_sounds[i]);
+            p.set_pitch_scale(0.9 + 0.2 * godot::global::randf() as f32);
+            p.play();
+        }
+        if self.health <= 0.0 {
+            self.health = 0.0;
+            self.dead_t = 0.0;
+            self.hurt_flash = 1.0;
+            self.trauma = 1.0;
+        }
+    }
+
+    /// An enemy round passed within ~1 m of the head: flinch, blur, and hear it go by.
+    #[func]
+    fn near_miss(&mut self, strength: f32, point: Vector3) {
+        if self.dead_t >= 0.0 {
+            return;
+        }
+        let s = strength.clamp(0.0, 1.0);
+        self.trauma = (self.trauma + 0.12 + 0.2 * s).min(1.0);
+        self.blur = self.blur.max(0.35 + 0.65 * s);
+        // flinch away from where it passed
+        let cam = self.camera.as_ref().map(|c| c.get_global_transform()).unwrap_or(Transform3D::IDENTITY);
+        let side = (cam.basis.transposed() * (point - cam.origin)).x.signum();
+        self.hurt_punch_vel += Vector3::new(-25.0 * s, 35.0 * side * s, -45.0 * side * s);
+        if !self.whiz_audio.is_empty() && !self.whiz_sounds.is_empty() {
+            let i = self.whiz_next % self.whiz_audio.len();
+            self.whiz_next += 1;
+            let snd = self.whiz_sounds[self.whiz_next % self.whiz_sounds.len()].clone();
+            let w = &mut self.whiz_audio[i];
+            w.set_global_position(point);
+            w.set_stream(&snd);
+            w.set_pitch_scale(0.9 + 0.25 * godot::global::randf() as f32);
+            w.play();
+        }
+    }
+
+    /// A blast nearby (0..1 by distance): a hard shake and a brief smear.
+    #[func]
+    fn shockwave(&mut self, strength: f32) {
+        let s = strength.clamp(0.0, 1.0);
+        self.trauma = (self.trauma + 0.25 + 0.5 * s).min(1.0);
+        self.blur = self.blur.max(0.5 * s);
+        self.hurt_punch_vel += Vector3::new(40.0 * s, 0.0, godot::global::randf_range(-50.0, 50.0) as f32 * s);
+    }
+
+    /// 0..1 health left (for UI / enemies).
+    #[func]
+    fn health_frac(&self) -> f32 {
+        self.health / self.max_health.max(1.0)
+    }
+
+    fn respawn(&mut self) {
+        let xf = self.spawn_xf;
+        self.base_mut().set_global_transform(xf);
+        self.base_mut().set_velocity(Vector3::ZERO);
+        self.target_yaw = xf.basis.get_euler().y.to_degrees();
+        self.look_yaw = self.target_yaw;
+        self.health = self.max_health;
+        self.dead_t = -1.0;
+        self.hurt_flash = 0.0;
+        self.trauma = 0.0;
+        self.base_mut().reset_physics_interpolation();
+    }
+
     /// Debug: "kind t" of the vault/climb in progress, or "" when none.
     #[func]
     fn traverse_state(&self) -> GString {
@@ -630,7 +860,7 @@ impl Player {
 
 impl Player {
     fn deadzone(&self) -> Vector2 {
-        self.deadzone_degrees * f32_lerp(1.0, self.ads_deadzone_scale, self.ads_t)
+        self.deadzone_degrees.lerp(self.ads_deadzone_degrees, self.ads_t)
     }
 
     /// Split one axis of mouse movement between crosshair travel and view turn.
@@ -722,10 +952,13 @@ impl Player {
                 ay.tan() / ax.cos() / tan_half_fov * half.y,
             );
 
-        let visible = self.crosshair_visible;
+        // the sights are the reticle while aiming down them
+        let visible = self.crosshair_visible && self.ads_t < 0.35;
         let offset = self.crosshair_offset;
+        let color = self.crosshair_color;
         if let Some(crosshair) = self.crosshair_node.as_mut() {
             crosshair.set_visible(visible);
+            crosshair.set_color(color);
             crosshair.set_position(screen - offset);
         }
     }
@@ -894,7 +1127,18 @@ impl Player {
         } else {
             1.0
         };
-        self.crouch_scale = damp(self.crouch_scale, target, self.crouch_transition, dt);
+        if self.land_crouch > 0.0 || self.land_stand < 1.0 {
+            // after a climb: hold the crouch a beat, then rise in one smooth push
+            if self.land_crouch > 0.0 {
+                self.land_crouch -= dt;
+            } else {
+                self.land_stand = (self.land_stand + dt / 0.4).min(1.0);
+            }
+            let k = smoothstep(0.0, 1.0, self.land_stand);
+            self.crouch_scale = f32_lerp(self.crouch_height_scale, target, k);
+        } else {
+            self.crouch_scale = damp(self.crouch_scale, target, self.crouch_transition, dt);
+        }
 
         let height = self.stand_height * self.crouch_scale;
         let bottom = self.shape_bottom;
@@ -920,7 +1164,7 @@ impl Player {
         // Bob: vertical once per step, horizontal once per two steps (figure-8).
         let bob_target = if on_floor && speed > 0.3 {
             self.bob_time += dt * speed * self.bob_frequency;
-            let scale = (speed / self.speed).min(1.6) * f32_lerp(1.0, 0.3, self.ads_t);
+            let scale = (speed / self.speed).min(2.1) * f32_lerp(1.0, 0.3, self.ads_t);
             Vector3::new(
                 (self.bob_time * 0.5).sin() * self.bob_amount * 0.6,
                 -self.bob_time.sin().abs() * self.bob_amount,
@@ -930,8 +1174,18 @@ impl Player {
             Vector3::ZERO
         };
         self.bob_offset = damp_v3(self.bob_offset, bob_target, 12.0, dt);
-        let walk_target = if on_floor { (speed / self.speed).min(1.6) } else { 0.0 };
+        let walk_target = if on_floor { (speed / self.speed).min(2.1) } else { 0.0 };
         self.walk_amt = damp(self.walk_amt, walk_target, 8.0, dt);
+        // Tied to the sprint key, not to speed: let go of Shift and the off hand snaps
+        // straight back onto the gun while you're still slowing down.
+        let running = Input::singleton().is_action_pressed("sprint")
+            && !self.is_crouching
+            && on_floor
+            && speed > 1.0
+            && self.ads_t < 0.3
+            && self.trav.is_none();
+        let rate = if running { 10.0 } else { 26.0 };
+        self.run_amt = damp(self.run_amt, if running { 1.0 } else { 0.0 }, rate, dt);
         self.idle_time += real_dt;
 
         // Lean (Q/E).
@@ -957,7 +1211,8 @@ impl Player {
         spring_step(&mut self.land_offset, &mut self.land_vel, 0.0, 120.0, 0.5, dt);
 
         let crouch_drop = self.stand_height * (1.0 - self.crouch_scale);
-        let head_pos = self.trav_pose.head
+        let slump_drop = if self.dead_t >= 0.0 { smoothstep(0.0, 0.8, self.dead_t) * 1.15 } else { 0.0 };
+        let head_pos = Vector3::new(0.0, -slump_drop, 0.0) + self.trav_pose.head
             + self.head_base_pos
             + Vector3::new(0.0, self.land_offset, 0.0)
             + self.bob_offset
@@ -987,7 +1242,7 @@ impl Player {
         let sz = (t * 23.0 + 2.3).sin() * 0.8 * amount;
         // weighty sway: the shoulders rock with each step
         let step_roll = if on_floor && speed > 0.3 {
-            (self.bob_time * 0.5).sin() * 0.9 * (speed / self.speed).min(1.6) * f32_lerp(1.0, 0.3, self.ads_t)
+            (self.bob_time * 0.5).sin() * 1.1 * (speed / self.speed).min(2.1) * f32_lerp(1.0, 0.3, self.ads_t)
         } else {
             0.0
         };
@@ -995,11 +1250,21 @@ impl Player {
             self.momentum_pitch + self.trav_pose.cam_pitch,
             self.momentum_roll + self.trav_pose.cam_roll,
         );
+        // hits snap the head on a stiff spring (with a little overshoot), on real time
+        let mut p = self.hurt_punch;
+        let mut pv = self.hurt_punch_vel;
+        spring_step(&mut p.x, &mut pv.x, 0.0, 170.0, 0.5, real_dt);
+        spring_step(&mut p.y, &mut pv.y, 0.0, 170.0, 0.5, real_dt);
+        spring_step(&mut p.z, &mut pv.z, 0.0, 150.0, 0.45, real_dt);
+        self.hurt_punch = p;
+        self.hurt_punch_vel = pv;
+        // dead: the view slumps sideways toward the floor
+        let slump = if self.dead_t >= 0.0 { smoothstep(0.0, 0.9, self.dead_t) } else { 0.0 };
         if let Some(camera) = self.camera.as_mut() {
             camera.set_rotation(Vector3::new(
-                (sx + mp).to_radians(),
-                sy.to_radians(),
-                (roll + sz + mr + step_roll).to_radians(),
+                (sx + mp + p.x - 18.0 * slump).to_radians(),
+                (sy + p.y).to_radians(),
+                (roll + sz + mr + step_roll + p.z + 62.0 * slump).to_radians(),
             ));
         }
     }
@@ -1019,7 +1284,10 @@ impl Player {
         let z_distance = self.crosshair_world_pos.distance_to(camera_pos).clamp(0.0, 0.25);
 
         let hip = Vector3::new(sway_x * sway_scale + 0.06, sway_y * sway_scale - 0.155, -z_distance);
-        let ads_pos = Vector3::new(sway_x * sway_scale, sway_y * sway_scale - 0.095, -z_distance);
+        // ADS: put the sight line on the aim ray, rear notch `ads_eye_relief` from the eye,
+        // so notch and post line up over the crosshair wherever it sits in the deadzone.
+        let ads_xf = self.ads_transform();
+        let ads_pos = ads_xf.map(|t| t.origin).unwrap_or(Vector3::new(0.0, -0.095, -z_distance));
         let turn_lag = Vector3::new(
             self.look_yaw_vel * self.hands_turn_lag,
             -self.look_pitch_vel * self.hands_turn_lag,
@@ -1028,14 +1296,24 @@ impl Player {
         // Arm swing: the gun hand rises and drifts out on one step, the off hand on the other.
         let w = self.walk_amt * f32_lerp(1.0, 0.25, ads);
         let bt = self.bob_time;
+        let run = self.run_amt;
         let swing = Vector3::new(
-            (bt * 0.5).sin() * 0.012 * w,
-            ((bt * 0.5).cos() * 0.5 + 0.5) * -0.012 * w - (bt.sin().abs()) * 0.006 * w,
-            (bt * 0.5).sin() * 0.01 * w,
-        );
+            (bt * 0.5).sin() * 0.02 * w,
+            ((bt * 0.5).cos() * 0.5 + 0.5) * -0.018 * w - (bt.sin().abs()) * 0.011 * w,
+            (bt * 0.5).sin() * 0.016 * w,
+        )
+            // running one-handed: the gun drops and comes in, held loosely at the hip
+            + Vector3::new(-0.01, -0.045, 0.05) * run;
+        // the gun turns with each step too: yaw/roll toward the planted foot, a nod on impact
+        // Turning the gun in yaw/pitch would point it away from the crosshair, so the step
+        // sway only moves it (the muzzle keeps tracking the aim point) and cants it about
+        // the aim line.
+        let sway_roll = (bt * 0.5).sin() * 0.07 * w - 0.32 * run;
         let breath = Vector3::new(0.0, (self.idle_time * 1.7).sin() * 0.0025, (self.idle_time * 0.9).sin() * 0.002)
             * f32_lerp(1.0, 0.3, ads);
-        let target = vec3_lerp(hip, ads_pos, ads) + turn_lag + swing + breath;
+        // lag/sway shifts the gun without turning it → parallax pulls the sights apart a bit
+        let loose = f32_lerp(1.0, self.ads_sway, ads);
+        let target = vec3_lerp(hip, ads_pos, ads) + (turn_lag + swing + breath) * loose;
         let look_target = self.crosshair_world_pos;
 
         // Recoil: the hit drives the arms back fast; after a short reaction time the
@@ -1077,16 +1355,49 @@ impl Player {
         let current_rest = self.hands_rest;
         if let Some(hands) = self.hands.as_mut() {
             let rest = current_rest.unwrap_or_else(|| hands.get_position());
-            let rest = damp_v3(rest, target, 14.0, dt);
+            let rest = damp_v3(rest, target, f32_lerp(14.0, 22.0, ads), dt);
             hands.set_position(rest + kick_offset);
             if hands.get_global_position().distance_to(look_target) > 0.05 {
                 hands.look_at(look_target);
             }
+            if let Some(a) = ads_xf.filter(|_| ads > 0.001) {
+                let hip_q = hands.get_basis().get_quaternion();
+                let q = hip_q.slerp(a.basis.get_quaternion(), smoothstep(0.0, 1.0, ads));
+                hands.set_basis(Basis::from_quaternion(q));
+            }
             hands.rotate_object_local(Vector3::UP, kick_yaw);
+            hands.rotate_object_local(Vector3::FORWARD, sway_roll);
             hands.rotate_object_local(Vector3::RIGHT, kick_pitch - 0.95 * d);
             hands.rotate_object_local(Vector3::FORWARD, kick_roll);
             hands.rotate_object_local(Vector3::FORWARD, -0.45 * d);
             self.hands_rest = Some(rest);
+        }
+    }
+
+    /// Where the Hands node sits (in Head space) for a perfect sight picture along the aim ray.
+    fn ads_transform(&self) -> Option<Transform3D> {
+        let cam = self.camera.as_ref()?.get_transform();
+        let aim = (cam.basis * self.aim_local_dir()).normalized();
+        let sight = (self.sight_front - self.sight_rear).try_normalized()?;
+        // turn the model's sight line onto -Z, then -Z onto the aim with the head's up
+        let fix = match sight.cross(Vector3::FORWARD).try_normalized() {
+            Some(axis) => Basis::from_axis_angle(axis, sight.angle_to(Vector3::FORWARD)),
+            None => Basis::IDENTITY,
+        };
+        let basis = Basis::looking_at(aim, Vector3::UP, false) * fix;
+        let origin = cam.origin + aim * self.ads_eye_relief - basis * self.sight_rear;
+        Some(Transform3D::new(basis, origin))
+    }
+
+    fn show_left_pose(&mut self, pose: LeftPose) {
+        if let Some(o) = self.lh_open.as_mut() {
+            o.set_visible(pose == LeftPose::Open);
+        }
+        if let Some(r) = self.lh_relaxed.as_mut() {
+            r.set_visible(pose == LeftPose::Fist);
+        }
+        if let Some(h) = self.lh_hook.as_mut() {
+            h.set_visible(pose == LeftPose::Hook);
         }
     }
 
@@ -1121,12 +1432,7 @@ impl Player {
                 }
                 hand.set_visible(true);
                 let hooked = tr.hand_hooked();
-                if let Some(o) = self.lh_open.as_mut() {
-                    o.set_visible(!hooked);
-                }
-                if let Some(r) = self.lh_relaxed.as_mut() {
-                    r.set_visible(hooked);
-                }
+                self.show_left_pose(if hooked { LeftPose::Hook } else { LeftPose::Open });
                 hand.set_global_transform(from.interpolate_with(&target, plant));
                 self.wall_lerp_t = 0.0;
                 return;
@@ -1138,15 +1444,31 @@ impl Player {
             self.wall_lerp_t = (self.wall_lerp_t - dt * 8.0).max(0.0);
         }
         let reaching = self.wall_lerp_t > 0.001;
+        let run = if reloading { 0.0 } else { smoothstep(0.0, 1.0, self.run_amt) };
+        // (below ~0.12 the fist is all but on the gun: show the gripping hand instead)
+        let pumping = !reaching && self.run_amt > 0.12 && !reloading;
         if let Some(s) = self.lh_support.as_mut() {
-            s.set_visible(!reaching);
+            s.set_visible(!reaching && !pumping);
         }
-        hand.set_visible(reaching);
-        if let Some(o) = self.lh_open.as_mut() {
-            o.set_visible(true);
-        }
-        if let Some(r) = self.lh_relaxed.as_mut() {
-            r.set_visible(false);
+        hand.set_visible(reaching || pumping);
+        self.show_left_pose(if reaching { LeftPose::Open } else { LeftPose::Fist });
+        if pumping {
+            // Running: the off hand lets go of the gun and pumps in a loose fist, swinging
+            // into view at the bottom left on the opposite step to the gun hand.
+            let from = self
+                .lh_anchor
+                .as_ref()
+                .map(|a| a.get_global_transform())
+                .unwrap_or_else(|| hand.get_global_transform());
+            let ph = -(self.bob_time * 0.5).sin();
+            // down at your side, swinging along the body: the fist only grazes the
+            // bottom-left corner at the front of each swing
+            let local_pos = Vector3::new(-0.3 + 0.01 * ph, -0.32 + 0.035 * ph, -0.15 - 0.09 * ph);
+            let fingers = Vector3::new(0.05, 0.1 + 0.3 * ph, -1.0).normalized();
+            let local = Transform3D::new(Basis::looking_at(Vector3::RIGHT, fingers, false), local_pos);
+            let head = self.head.as_ref().map(|h| h.get_global_transform()).unwrap_or(Transform3D::IDENTITY);
+            hand.set_global_transform(from.interpolate_with(&(head * local), run));
+            return;
         }
         if !reaching {
             return;
@@ -1278,6 +1600,29 @@ impl Player {
             self.is_crouching = true;
         }
         self.trav_exit_speed = Vector3::new(velocity.x, 0.0, velocity.z).length();
+        // keep momentum: the move leaves along your velocity and hands speed back after
+        tr.entry_vel = velocity;
+        tr.crouch_drop = self.stand_height * (1.0 - self.crouch_height_scale);
+        // Below waist height it's a step up / over at your own pace: time it to the
+        // speed you're moving so there's no lurch in or out.
+        // Vaults are timed to your speed: the faster you come in, the quicker it's over.
+        if tr.kind != TraverseKind::Climb {
+            let d = Vector3::new(tr.end.x - feet.x, 0.0, tr.end.z - feet.z).length();
+            let v = self.trav_exit_speed.max(1.8);
+            // a jump up needs a moment of air however fast you arrive
+            let min = match tr.kind {
+                TraverseKind::Mantle => 0.42 + 0.16 * tr.height,
+                _ if tr.plant => 0.4,
+                _ => 0.28,
+            };
+            let pace = if tr.kind == TraverseKind::Mantle { 1.12 } else { 1.0 };
+            tr.duration = (d / v * pace).clamp(min, 0.95);
+        }
+        tr.exit_speed = match tr.kind {
+            TraverseKind::Vault => self.trav_exit_speed.max(self.speed * 0.8),
+            TraverseKind::Mantle => self.trav_exit_speed.max(self.speed * 0.8),
+            TraverseKind::Climb => (self.trav_exit_speed * 0.6).max(self.speed * 0.7),
+        };
         self.ledge_buffer = 0.0;
         self.trav = Some(tr);
         true
@@ -1289,9 +1634,14 @@ impl Player {
             self.trav_pose = Pose::default();
             return velocity;
         };
+        let left = (1.0 - tr.t) * tr.duration;
         let done = tr.advance(dt);
         let pose = tr.pose();
-        self.base_mut().set_global_position(pose.feet);
+        // On the last frame the path used only `left` of this frame's time and the body
+        // still moves a full step at the exit velocity after this: start that step from
+        // just behind the end so the frame covers exactly one frame's travel (no lurch).
+        let back = if done { tr.inward * tr.exit_speed * left.min(dt) } else { Vector3::ZERO };
+        self.base_mut().set_global_position(pose.feet - back);
         self.trav_pose = pose;
         if !done {
             self.trav = Some(tr);
@@ -1302,12 +1652,15 @@ impl Player {
         }
         self.trav_pose = Pose::default();
         // carry on moving: a vault keeps your run, a climb leaves you stepping forward
-        let (speed, dip) = match tr.kind {
-            TraverseKind::Vault => (self.trav_exit_speed.max(self.speed * 0.8), 1.2 + 0.4 * (tr.start.y + tr.height - tr.end.y)),
-            TraverseKind::Mantle => (self.speed * 0.5, 0.5),
-            TraverseKind::Climb => (self.speed * 0.4, 0.8),
+        let speed = tr.exit_speed;
+        let dip = match tr.kind {
+            TraverseKind::Vault => 1.2 + 0.4 * (tr.start.y + tr.height - tr.end.y),
+            TraverseKind::Mantle => 0.35,
+            TraverseKind::Climb => 0.5,
         };
-        self.land_vel -= dip;
+        // low ones are a step, not a landing
+        let low = smoothstep(traverse::MIN_HEIGHT, traverse::PLANT_MIN, tr.height);
+        self.land_vel -= dip * f32_lerp(0.55, 1.0, low);
         tr.inward * speed
     }
 }
